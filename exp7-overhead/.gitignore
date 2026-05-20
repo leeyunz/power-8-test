@@ -1,0 +1,3 @@
+# Profiling data files (large binaries, re-generate from scripts)
+*.nsys-rep
+*.sqlite
