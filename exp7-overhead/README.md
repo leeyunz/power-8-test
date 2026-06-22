@@ -104,3 +104,60 @@ GPU Util = GPU Busy Time / Wall Time × 100%
 | Peak GPU Memory | — | 71.22 GB |
 
 结论：GPU utilization 接近 100%，GPU 是绝对瓶颈；数据预处理完全被 GPU 执行覆盖。
+
+---
+
+## Megatron-Core 0.10 适配说明 (megatron-0.10-adapt 分支)
+
+### 环境要求
+
+- Megatron-Core == 0.10.0
+- PyTorch >= 2.4
+- CUDA >= 12.0
+
+### 安装
+
+```bash
+# 安装 megatron-core（--no-deps 避免拉入不必要的重依赖）
+pip install megatron-core==0.10.0 --no-deps
+
+# 安装 tokenizers（仅 preproc 脚本需要）
+pip install tokenizers
+```
+
+### 必须的 megatron-core 补丁
+
+megatron-core 0.10.0 在未安装 TransformerEngine 时存在 bug：`gpt_layer_specs.py` 中的 `_get_moe_module_spec` 和 `_get_mlp_module_spec` 引用了未定义的 TE 符号（`TEColumnParallelLinear`、`TERowParallelLinear` 等），导致 `NameError`。
+
+修复方式：编辑 `gpt_layer_specs.py`，在所有引用 TE 符号处增加 `HAVE_TE` 守卫条件。
+
+```bash
+# 找到文件路径
+python -c "import megatron.core.models.gpt.gpt_layer_specs; print(megatron.core.models.gpt.gpt_layer_specs.__file__)"
+```
+
+具体修改：
+
+1. **`_get_mlp_module_spec`**（约第 220 行）：`use_te=True` → `use_te=use_te and HAVE_TE`
+2. **`_get_moe_module_spec`**（约第 243-253 行）：`use_te and` → `use_te and HAVE_TE and`
+3. **shared_experts 子模块**（约第 267 行）：`if use_te else` → `if (use_te and HAVE_TE) else`
+4. **dense MLP 子模块**（约第 228 行）：`if use_te else` → `if (use_te and HAVE_TE) else`
+
+### 与原版 (0.17.0) 的代码差异
+
+| 项目 | 0.17.0 (main 分支) | 0.10.0 (megatron-0.10-adapt) |
+|---|---|---|
+| `max_seqlen_per_dp_cp_rank` | 支持 | 移除（0.10 无此字段） |
+| `moe_router_score_function` | `'sigmoid'` | 改用 `moe_router_pre_softmax=True` |
+| `get_gpt_layer_local_submodules` | 函数名 | 改为 `get_gpt_layer_local_spec` |
+| `normalization` 参数 | 传入 `"RMSNorm"` | 移除（0.10 不支持此参数） |
+| `TransformerConfig` import | `megatron.core.transformer` | `megatron.core.transformer.transformer_config` |
+
+### 验证结果
+
+| 指标 | 0.17.0 (README 值) | 0.10.0 (实测) |
+|---|---|---|
+| ga.py Avg step time | 13.154 s | 13.118 s |
+| preproc.py Avg step time | 12.530 s | 12.527 s |
+| Peak GPU Memory | 71.22 GB | 66.67 GB |
+| 参数量 | 2.677B | 2.677B |
