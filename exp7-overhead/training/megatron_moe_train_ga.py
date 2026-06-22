@@ -12,9 +12,9 @@ import argparse
 import sys
 import os
 
-from megatron.core.transformer import TransformerConfig
-from megatron.core.transformer.spec_utils import ModuleSpec
+from megatron.core.transformer.transformer_config import TransformerConfig
 from megatron.core.models.gpt.gpt_model import GPTModel
+from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_local_spec
 from megatron.core import parallel_state
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 
@@ -35,16 +35,15 @@ def build_model_config(args):
         num_attention_heads=NUM_HEADS,
         num_query_groups=NUM_QUERY_GROUPS,
         ffn_hidden_size=EXPERT_INTERMEDIATE,
-        max_seqlen_per_dp_cp_rank=args.seq_len,
         bf16=True,
         num_moe_experts=args.num_experts,
         moe_router_topk=args.top_k,
         moe_ffn_hidden_size=EXPERT_INTERMEDIATE,
         moe_shared_expert_intermediate_size=SHARED_EXPERT_INTERMEDIATE,
-        moe_router_score_function='sigmoid',
         moe_router_load_balancing_type='aux_loss',
         moe_aux_loss_coeff=0.0001,
         moe_layer_freq=1,
+        moe_router_pre_softmax=True,
         # No recompute
         recompute_granularity=None,
         moe_layer_recompute=False,
@@ -64,17 +63,13 @@ def build_model_config(args):
 
 
 def build_transformer_layer_spec(config):
-    from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_local_submodules
-    from megatron.core.transformer.transformer_layer import TransformerLayer
-
-    submodules = get_gpt_layer_local_submodules(
+    submodules = get_gpt_layer_local_spec(
         num_experts=config.num_moe_experts,
         moe_grouped_gemm=False,
         qk_layernorm=False,
         multi_latent_attention=False,
-        normalization="RMSNorm",
     )
-    return ModuleSpec(module=TransformerLayer, submodules=submodules)
+    return submodules
 
 
 def train_step_ga(model, optimizer, input_ids, labels, step_idx, micro_bs, accum_steps):
