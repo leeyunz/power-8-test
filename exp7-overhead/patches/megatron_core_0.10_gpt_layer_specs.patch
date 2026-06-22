@@ -1,0 +1,53 @@
+--- a/megatron/core/models/gpt/gpt_layer_specs.py
++++ b/megatron/core/models/gpt/gpt_layer_specs.py
+@@ -218,15 +218,15 @@
+     """Helper function to get module spec for MLP"""
+     if num_experts is not None:
+         moe_spec = _get_moe_module_spec(
+-            use_te=True, num_experts=num_experts, moe_grouped_gemm=moe_grouped_gemm, fp8=fp8
++            use_te=use_te and HAVE_TE, num_experts=num_experts, moe_grouped_gemm=moe_grouped_gemm, fp8=fp8
+         )
+         return moe_spec
+ 
+     return ModuleSpec(
+         module=MLP,
+         submodules=MLPSubmodules(
+-            linear_fc1=TELayerNormColumnParallelLinear if use_te else ColumnParallelLinear,
+-            linear_fc2=TERowParallelLinear if use_te else RowParallelLinear,
++            linear_fc1=TELayerNormColumnParallelLinear if (use_te and HAVE_TE) else ColumnParallelLinear,
++            linear_fc2=TERowParallelLinear if (use_te and HAVE_TE) else RowParallelLinear,
+         ),
+     )
+ 
+@@ -240,17 +240,17 @@
+     """Helper function to get module spec for MoE"""
+     if num_experts is None:
+         return None
+-    if use_te and moe_grouped_gemm:
++    if use_te and HAVE_TE and moe_grouped_gemm:
+         linear_fc1 = TEColumnParallelGroupedLinear
+         linear_fc2 = TERowParallelGroupedLinear
+-    elif use_te and fp8:
++    elif use_te and HAVE_TE and fp8:
+         linear_fc1 = TEColumnParallelLinear
+         linear_fc2 = TERowParallelLinear
+     else:
+         linear_fc1 = ColumnParallelLinear
+         linear_fc2 = RowParallelLinear
+ 
+-    use_te_grouped_gemm = use_te and TEColumnParallelGroupedLinear is not None
++    use_te_grouped_gemm = use_te and HAVE_TE and TEColumnParallelGroupedLinear is not None
+ 
+     return ModuleSpec(
+         module=MoELayer,
+@@ -264,8 +264,8 @@
+                 module=SharedExpertMLP,
+                 params={"gate": False},
+                 submodules=MLPSubmodules(
+-                    linear_fc1=TEColumnParallelLinear if use_te else ColumnParallelLinear,
+-                    linear_fc2=TERowParallelLinear if use_te else RowParallelLinear,
++                    linear_fc1=TEColumnParallelLinear if (use_te and HAVE_TE) else ColumnParallelLinear,
++                    linear_fc2=TERowParallelLinear if (use_te and HAVE_TE) else RowParallelLinear,
+                 ),
+             ),
+         ),

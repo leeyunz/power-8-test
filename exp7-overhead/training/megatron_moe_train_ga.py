@@ -18,6 +18,87 @@ from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_local_spec
 from megatron.core import parallel_state
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 
+
+def _ensure_mcore_patched():
+    """Fix megatron-core 0.10.0 HAVE_TE bug at runtime.
+
+    When TransformerEngine is not installed, gpt_layer_specs references
+    undefined TE symbols (TEColumnParallelGroupedLinear etc.), causing
+    NameError. This monkey-patches the affected functions to guard all
+    TE references with HAVE_TE.
+    """
+    import megatron.core.models.gpt.gpt_layer_specs as mod
+
+    # Only patch if TE is not installed AND patch hasn't been applied
+    if getattr(mod, 'HAVE_TE', True):
+        return
+    if getattr(mod, '_MCORE_010_PATCHED', False):
+        return
+
+    # Original functions (unfixed, from 0.10.0 source)
+    # We replace them with HAVE_TE-guarded versions
+
+    def _get_moe_module_spec(
+        use_te=True, num_experts=None, moe_grouped_gemm=False, fp8=None,
+    ):
+        if num_experts is None:
+            return None
+        _have_te = mod.HAVE_TE
+        if use_te and _have_te and moe_grouped_gemm:
+            linear_fc1 = mod.TEColumnParallelGroupedLinear
+            linear_fc2 = mod.TERowParallelGroupedLinear
+        elif use_te and _have_te and fp8:
+            linear_fc1 = mod.TEColumnParallelLinear
+            linear_fc2 = mod.TERowParallelLinear
+        else:
+            linear_fc1 = mod.ColumnParallelLinear
+            linear_fc2 = mod.RowParallelLinear
+        use_te_grouped_gemm = use_te and _have_te and mod.TEColumnParallelGroupedLinear is not None
+        return mod.ModuleSpec(
+            module=mod.MoELayer,
+            submodules=mod.MoESubmodules(
+                experts=(
+                    mod.MLPSubmodules(linear_fc1=linear_fc1, linear_fc2=linear_fc2)
+                    if not moe_grouped_gemm or use_te_grouped_gemm
+                    else None
+                ),
+                shared_experts=mod.ModuleSpec(
+                    module=mod.SharedExpertMLP,
+                    params={"gate": False},
+                    submodules=mod.MLPSubmodules(
+                        linear_fc1=mod.TEColumnParallelLinear if (use_te and _have_te) else mod.ColumnParallelLinear,
+                        linear_fc2=mod.TERowParallelLinear if (use_te and _have_te) else mod.RowParallelLinear,
+                    ),
+                ),
+            ),
+        )
+
+    def _get_mlp_module_spec(
+        use_te=True, num_experts=None, moe_grouped_gemm=False, fp8=None,
+    ):
+        if num_experts is not None:
+            return _get_moe_module_spec(
+                use_te=use_te and mod.HAVE_TE,
+                num_experts=num_experts,
+                moe_grouped_gemm=moe_grouped_gemm,
+                fp8=fp8,
+            )
+        return mod.ModuleSpec(
+            module=mod.MLP,
+            submodules=mod.MLPSubmodules(
+                linear_fc1=mod.TELayerNormColumnParallelLinear if (use_te and mod.HAVE_TE) else mod.ColumnParallelLinear,
+                linear_fc2=mod.TERowParallelLinear if (use_te and mod.HAVE_TE) else mod.RowParallelLinear,
+            ),
+        )
+
+    mod._get_moe_module_spec = _get_moe_module_spec
+    mod._get_mlp_module_spec = _get_mlp_module_spec
+    mod._MCORE_010_PATCHED = True
+
+
+_ensure_mcore_patched()
+
+
 # DeepSeek V3 architecture constants
 HIDDEN_SIZE = 7168
 NUM_HEADS = 128

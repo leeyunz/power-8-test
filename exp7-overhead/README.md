@@ -127,21 +127,32 @@ pip install tokenizers
 
 ### 必须的 megatron-core 补丁
 
-megatron-core 0.10.0 在未安装 TransformerEngine 时存在 bug：`gpt_layer_specs.py` 中的 `_get_moe_module_spec` 和 `_get_mlp_module_spec` 引用了未定义的 TE 符号（`TEColumnParallelLinear`、`TERowParallelLinear` 等），导致 `NameError`。
+megatron-core 0.10.0 在未安装 TransformerEngine 时存在 bug：`gpt_layer_specs.py` 中的 `_get_moe_module_spec` 和 `_get_mlp_module_spec` 引用了未定义的 TE 符号，导致 `NameError`。
 
-修复方式：编辑 `gpt_layer_specs.py`，在所有引用 TE 符号处增加 `HAVE_TE` 守卫条件。
+**训练脚本已内置运行时自动修复**（`_ensure_mcore_patched()`），开箱即用，无需手动操作。
 
+如需手动修复（适用于其他基于 megatron-core 0.10.0 的代码），有两种方式：
+
+**方式一：使用项目提供的补丁脚本**
 ```bash
-# 找到文件路径
-python -c "import megatron.core.models.gpt.gpt_layer_specs; print(megatron.core.models.gpt.gpt_layer_specs.__file__)"
+# 预览补丁
+bash patches/apply_patch.sh
+
+# 应用补丁
+bash patches/apply_patch.sh --apply
 ```
 
-具体修改：
+**方式二：手动应用 patch 文件**
+```bash
+python -c "import megatron.core; print(megatron.core.__path__[0].rsplit('/', 2)[0])" | read PKG_ROOT
+cd $PKG_ROOT
+patch -p1 < patches/megatron_core_0.10_gpt_layer_specs.patch
+```
 
-1. **`_get_mlp_module_spec`**（约第 220 行）：`use_te=True` → `use_te=use_te and HAVE_TE`
-2. **`_get_moe_module_spec`**（约第 243-253 行）：`use_te and` → `use_te and HAVE_TE and`
-3. **shared_experts 子模块**（约第 267 行）：`if use_te else` → `if (use_te and HAVE_TE) else`
-4. **dense MLP 子模块**（约第 228 行）：`if use_te else` → `if (use_te and HAVE_TE) else`
+补丁修改要点：
+1. **`_get_mlp_module_spec`**：`use_te=True` → `use_te=use_te and HAVE_TE`
+2. **`_get_moe_module_spec`**：所有 `use_te and` → `use_te and HAVE_TE and`
+3. **shared_experts / dense MLP**：`if use_te else` → `if (use_te and HAVE_TE) else`
 
 ### 与原版 (0.17.0) 的代码差异
 
