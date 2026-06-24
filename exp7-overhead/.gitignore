@@ -1,3 +1,7 @@
 # Profiling data files (large binaries, re-generate from scripts)
 *.nsys-rep
 *.sqlite
+
+# Python bytecode cache
+__pycache__/
+*.pyc

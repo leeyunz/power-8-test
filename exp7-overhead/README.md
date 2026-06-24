@@ -8,7 +8,7 @@
 
 - GPU: 1x NVIDIA A800-SXM4-80GB
 - CPU: 2x Intel Xeon Platinum 8374C @ 2.70GHz, 144 logical cores
-- 框架: Megatron-Core 0.17.0 (PyTorch)
+- 框架: Megatron-Core 0.17.0 (原版) → 0.10.0 (megatron-0.10-adapt) → 0.15.0 (megatron-0.15-adapt)
 
 ## 模型配置
 
@@ -107,68 +107,61 @@ GPU Util = GPU Busy Time / Wall Time × 100%
 
 ---
 
-## Megatron-Core 0.10 适配说明 (megatron-0.10-adapt 分支)
+## Megatron-Core 0.15 适配说明 (megatron-0.15-adapt 分支)
 
 ### 环境要求
 
-- Megatron-Core == 0.10.0
+- Megatron-Core == 0.15.0
 - PyTorch >= 2.4
-- CUDA >= 12.0
+- CUDA >= 11.8
+- einops, wrapt
 
 ### 安装
 
 ```bash
-# 安装 megatron-core（--no-deps 避免拉入不必要的重依赖）
-pip install megatron-core==0.10.0 --no-deps
+# ppc64le / 无预编译 wheel 平台：强制从源码安装，跳过非必要依赖
+pip install megatron-core==0.15.0 --no-binary megatron-core --no-deps
 
-# 安装 tokenizers（仅 preproc 脚本需要）
+# 手动安装实际需要的依赖
+pip install einops wrapt
+
+# tokenizers（仅 preproc 脚本需要）
 pip install tokenizers
 ```
 
-### 必须的 megatron-core 补丁
+> x86_64 平台有预编译 wheel，可直接安装：`pip install megatron-core==0.15.0 --no-deps`
 
-megatron-core 0.10.0 在未安装 TransformerEngine 时存在 bug：`gpt_layer_specs.py` 中的 `_get_moe_module_spec` 和 `_get_mlp_module_spec` 引用了未定义的 TE 符号，导致 `NameError`。
+### HAVE_TE bug 已在 0.15 修复
 
-**训练脚本已内置运行时自动修复**（`_ensure_mcore_patched()`），开箱即用，无需手动操作。
+megatron-core 0.10.0 在未安装 TransformerEngine 时存在 `NameError` bug（`gpt_layer_specs.py` 引用未定义的 TE 符号）。0.15 用 `BackendSpecProvider` 抽象层重构了这部分代码，从根本上消除了问题。
 
-如需手动修复（适用于其他基于 megatron-core 0.10.0 的代码），有两种方式：
+**0.15 分支不需要任何补丁**，训练脚本中也不再有 `_ensure_mcore_patched()` 运行时修复代码。`patches/` 目录中的补丁文件仅供 0.10 分支使用。
 
-**方式一：使用项目提供的补丁脚本**
-```bash
-# 预览补丁
-bash patches/apply_patch.sh
+### 与原版 (0.17.0 / main) 的代码差异
 
-# 应用补丁
-bash patches/apply_patch.sh --apply
-```
-
-**方式二：手动应用 patch 文件**
-```bash
-python -c "import megatron.core; print(megatron.core.__path__[0].rsplit('/', 2)[0])" | read PKG_ROOT
-cd $PKG_ROOT
-patch -p1 < patches/megatron_core_0.10_gpt_layer_specs.patch
-```
-
-补丁修改要点：
-1. **`_get_mlp_module_spec`**：`use_te=True` → `use_te=use_te and HAVE_TE`
-2. **`_get_moe_module_spec`**：所有 `use_te and` → `use_te and HAVE_TE and`
-3. **shared_experts / dense MLP**：`if use_te else` → `if (use_te and HAVE_TE) else`
-
-### 与原版 (0.17.0) 的代码差异
-
-| 项目 | 0.17.0 (main 分支) | 0.10.0 (megatron-0.10-adapt) |
+| 项目 | 0.17.0 (main) | 0.15.0 (megatron-0.15-adapt) |
 |---|---|---|
-| `max_seqlen_per_dp_cp_rank` | 支持 | 移除（0.10 无此字段） |
-| `moe_router_score_function` | `'sigmoid'` | 改用 `moe_router_pre_softmax=True` |
-| `get_gpt_layer_local_submodules` | 函数名 | 改为 `get_gpt_layer_local_spec` |
-| `normalization` 参数 | 传入 `"RMSNorm"` | 移除（0.10 不支持此参数） |
+| `moe_router_score_function` | `'sigmoid'` | `'sigmoid'`（恢复使用） |
+| `moe_router_pre_softmax` | — | `True`（DeepSeek V3 sigmoid 路由配合使用） |
+| `get_gpt_layer_local_spec` 函数名 | `get_gpt_layer_local_submodules` | `get_gpt_layer_local_spec`（0.15 函数名） |
+| `normalization` 参数 | 传入 `"RMSNorm"` | 传入 `"RMSNorm"`（0.15 重新支持） |
 | `TransformerConfig` import | `megatron.core.transformer` | `megatron.core.transformer.transformer_config` |
+| HAVE_TE 补丁 | 不需要 | **不需要**（0.15 原生修复） |
+
+### 与 0.10 分支的关键改进
+
+| 改进项 | 0.10.0 | 0.15.0 |
+|---|---|---|
+| HAVE_TE bug | 需运行时 monkey-patch | 架构级修复 |
+| `normalization` in layer spec | 不支持 | 原生支持 |
+| `moe_router_score_function` | 不支持 | 原生支持 |
+| MoE backend 抽象层 | 无（裸 if/else TE 判断） | `BackendSpecProvider` 统一接口 |
 
 ### 验证结果
 
-| 指标 | 0.17.0 (README 值) | 0.10.0 (实测) |
-|---|---|---|
-| ga.py Avg step time | 13.154 s | 13.118 s |
-| preproc.py Avg step time | 12.530 s | 12.527 s |
-| Peak GPU Memory | 71.22 GB | 66.67 GB |
-| 参数量 | 2.677B | 2.677B |
+| 指标 | 0.17.0 (README 值) | 0.10.0 (实测) | 0.15.0 |
+|---|---|---|---|
+| ga.py Avg step time | 13.154 s | 13.118 s | 待测试 |
+| preproc.py Avg step time | 12.530 s | 12.527 s | 待测试 |
+| Peak GPU Memory | 71.22 GB | 66.67 GB | 待测试 |
+| 参数量 | 2.677B | 2.677B | 2.677B |
